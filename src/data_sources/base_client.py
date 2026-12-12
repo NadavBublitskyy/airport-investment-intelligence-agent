@@ -34,6 +34,15 @@ from typing import Any, Callable
 logger = logging.getLogger(__name__)
 
 
+def _failure_detail(error: Exception) -> str:
+    # Exception messages can contain complete URLs, including provider API keys.
+    response = getattr(error, "response", None)
+    status = getattr(error, "status_code", None) or getattr(response, "status_code", None)
+    if isinstance(status, int):
+        return f"HTTP {status} ({type(error).__name__})"
+    return type(error).__name__
+
+
 @dataclass
 class ResolutionStep:
     """One attempt to get a piece of data, successful or not."""
@@ -98,8 +107,9 @@ class BaseDataClient(ABC):
             try:
                 data = fetch_fn()
             except Exception as exc:  # noqa: BLE001 - any failure moves to the next tier
-                trace.append(ResolutionStep(tier_label, source_name, "failed", str(exc)))
-                logger.info("%s: %s failed (%s), trying next tier", self.client_name, source_name, exc)
+                detail = _failure_detail(exc)
+                trace.append(ResolutionStep(tier_label, source_name, "failed", detail))
+                logger.info("%s: %s failed (%s), trying next tier", self.client_name, source_name, detail)
                 continue
             if data:
                 trace.append(ResolutionStep(tier_label, source_name, "success"))
@@ -112,7 +122,7 @@ class BaseDataClient(ABC):
             try:
                 data = fetch_fn()
             except Exception as exc:  # noqa: BLE001 - last resort also must not raise
-                trace.append(ResolutionStep("llm_fallback", fallback_name, "failed", str(exc)))
+                trace.append(ResolutionStep("llm_fallback", fallback_name, "failed", _failure_detail(exc)))
                 return ResolvedData(data=None, trace=trace)
             if data:
                 trace.append(ResolutionStep("llm_fallback", fallback_name, "success"))

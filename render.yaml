@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: airport-investment-demo
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /_stcore/health
+    envVars:
+      - key: MODEL_NAME
+        value: openrouter/free
+      - key: APP_REQUIRE_ACCESS_CODE
+        value: 'true'
+      - key: APP_ACCESS_CODE
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false

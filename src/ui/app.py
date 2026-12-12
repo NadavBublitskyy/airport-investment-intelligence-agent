@@ -26,6 +26,9 @@ Run with: streamlit run src/ui/app.py
 
 from __future__ import annotations
 
+import hmac
+import logging
+import os
 import sys
 from pathlib import Path
 
@@ -39,6 +42,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 import streamlit as st
+from openai import RateLimitError
 
 from src.agent.orchestrator import AgentReply, AirportIntelligenceAgent, ToolCallRecord
 from src.config import llm_settings
@@ -54,6 +58,28 @@ EXAMPLE_QUESTIONS = [
 
 STATUS_ICON = {"success": "✅", "failed": "❌"}
 TIER_LABEL = {"primary": "Primary API", "secondary": "Secondary API", "llm_fallback": "LLM last resort"}
+logger = logging.getLogger(__name__)
+
+
+def _has_demo_access() -> bool:
+    expected = os.getenv("APP_ACCESS_CODE", "")
+    if not expected:
+        if os.getenv("APP_REQUIRE_ACCESS_CODE") == "true":
+            st.error("This demo is still being configured.")
+            return False
+        return True
+    if st.session_state.get("demo_unlocked"):
+        return True
+
+    with st.form("demo_access", clear_on_submit=True):
+        code = st.text_input("Demo access code", type="password")
+        submitted = st.form_submit_button("Open demo")
+    if submitted:
+        if hmac.compare_digest(code.encode(), expected.encode()):
+            st.session_state["demo_unlocked"] = True
+            st.rerun()
+        st.error("That access code is incorrect.")
+    return False
 
 
 def _get_agent() -> AirportIntelligenceAgent:
@@ -93,6 +119,8 @@ def _render_trace(tool_calls: list[ToolCallRecord]) -> None:
 
 def main() -> None:
     st.title("✈️ Airport Investment Intelligence Agent")
+    if not _has_demo_access():
+        return
     st.caption(
         "Ask about terminal-expansion candidates, congestion, long-haul share, or unmet demand. "
         "All numbers come from deterministic scoring tools fed by real live public data - never "
@@ -102,11 +130,10 @@ def main() -> None:
 
     if not llm_settings.api_key:
         st.warning(
-            "OPENROUTER_API_KEY is not set. Copy .env.example to .env and add your key before chatting. "
-            "The deterministic analytics still work without a key (see tests/test_kpis.py), but the "
-            "chat agent needs an LLM to reason and call tools.",
+            "Chat is unavailable until the server has an OpenRouter API key.",
             icon="⚠️",
         )
+        return
 
     with st.sidebar:
         st.subheader("Model")
@@ -134,18 +161,15 @@ def main() -> None:
     with st.chat_message("user"):
         st.markdown(user_text)
 
-    agent = _get_agent()
     with st.chat_message("assistant"):
         with st.spinner("Calling real data source APIs and reasoning..."):
             try:
-                reply: AgentReply = agent.send_message(user_text)
+                reply = _get_agent().send_message(user_text)
+            except RateLimitError:
+                reply = AgentReply(text="The model is rate-limited right now. Try again later.")
             except Exception as exc:  # noqa: BLE001 - surface the error in the chat, don't crash the app
-                reply = AgentReply(
-                    text=(
-                        f"Sorry, something went wrong calling the LLM: {exc}\n\n"
-                        "Check that OPENROUTER_API_KEY is set and valid in your .env file."
-                    )
-                )
+                logger.warning("Chat request failed (%s)", type(exc).__name__)
+                reply = AgentReply(text="The chat request failed. Please try again shortly.")
         st.markdown(reply.text)
         _render_trace(reply.tool_calls)
     history.append({"role": "assistant", "content": reply.text, "tool_calls": reply.tool_calls})

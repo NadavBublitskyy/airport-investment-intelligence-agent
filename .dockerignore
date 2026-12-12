@@ -1,5 +1,6 @@
 # Never let secrets or local-only state get baked into a Docker image layer.
-.env
+**/.env
+**/.env.*
 .git/
 .gitignore
 

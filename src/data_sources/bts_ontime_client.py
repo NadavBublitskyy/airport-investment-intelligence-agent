@@ -33,6 +33,8 @@ import io
 import json
 import zipfile
 from datetime import datetime, timezone
+from tempfile import TemporaryFile
+from threading import Lock
 from typing import Any
 
 import requests
@@ -50,6 +52,7 @@ CACHE_DIR = PROJECT_ROOT / ".cache" / "bts_ontime"
 SOURCE_NAME = "BTS On-Time Performance bulk file (transtats.bts.gov)"
 MAX_MONTHS_TO_TRY = 6
 DOWNLOAD_TIMEOUT_SECONDS = 120
+_SUMMARY_LOCK = Lock()
 
 
 class OnTimeEstimate(BaseModel):
@@ -139,30 +142,40 @@ class BtsOnTimeClient(BaseDataClient):
         return _routes_from_summary(airport, by_origin, summary["source_month"])
 
     def _get_or_build_month_summary(self) -> dict | None:
-        for year, month in _recent_months(MAX_MONTHS_TO_TRY):
-            cache_path = CACHE_DIR / f"{year}_{month:02d}_summary.json"
-            if cache_path.exists():
-                return json.loads(cache_path.read_text())
+        with _SUMMARY_LOCK:
+            for year, month in _recent_months(MAX_MONTHS_TO_TRY):
+                cache_path = CACHE_DIR / f"{year}_{month:02d}_summary.json"
+                if cache_path.exists():
+                    return json.loads(cache_path.read_text())
 
-            csv_bytes = self._download_month(year, month)
-            if csv_bytes is None:
-                continue  # this month isn't published yet, try an earlier one
+                summary = self._download_month_summary(year, month)
+                if summary is None:
+                    continue  # this month isn't published yet, try an earlier one
 
-            summary = _build_summary(csv_bytes, source_month=f"{year}-{month:02d}")
-            CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(json.dumps(summary))
-            return summary
+                CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                temporary_path = cache_path.with_suffix(".tmp")
+                temporary_path.write_text(json.dumps(summary))
+                temporary_path.replace(cache_path)
+                return summary
         return None
 
     @staticmethod
-    def _download_month(year: int, month: int) -> bytes | None:
+    def _download_month_summary(year: int, month: int) -> dict | None:
         url = BULK_FILE_URL.format(year=year, month=month)
-        response = requests.get(url, timeout=DOWNLOAD_TIMEOUT_SECONDS)
-        if response.status_code != 200 or not response.content:
-            return None
-        with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
-            csv_name = next(n for n in zf.namelist() if n.lower().endswith(".csv"))
-            return zf.read(csv_name)
+        with TemporaryFile() as archive:
+            with requests.get(url, timeout=DOWNLOAD_TIMEOUT_SECONDS, stream=True) as response:
+                if response.status_code != 200:
+                    return None
+                for chunk in response.iter_content(chunk_size=1024 * 1024):
+                    archive.write(chunk)
+            if archive.tell() == 0:
+                return None
+            archive.seek(0)
+            with zipfile.ZipFile(archive) as provider_zip:
+                csv_name = next(name for name in provider_zip.namelist() if name.lower().endswith(".csv"))
+                with provider_zip.open(csv_name) as csv_file:
+                    text = io.TextIOWrapper(csv_file, encoding="utf-8", errors="replace", newline="")
+                    return _aggregate_rows(csv.DictReader(text), source_month=f"{year}-{month:02d}")
 
 
 def _recent_months(count: int):
@@ -178,12 +191,6 @@ def _recent_months(count: int):
         month -= 1
         if month == 0:
             month, year = 12, year - 1
-
-
-def _build_summary(csv_bytes: bytes, source_month: str) -> dict:
-    """Decode the national monthly CSV file and aggregate every origin airport's stats and routes."""
-    text_stream = io.TextIOWrapper(io.BytesIO(csv_bytes), encoding="utf-8", errors="replace")
-    return _aggregate_rows(csv.DictReader(text_stream), source_month)
 
 
 def _aggregate_rows(rows, source_month: str) -> dict:
