@@ -26,9 +26,7 @@ Run with: streamlit run src/ui/app.py
 
 from __future__ import annotations
 
-import hmac
 import logging
-import os
 import sys
 from pathlib import Path
 
@@ -59,27 +57,6 @@ EXAMPLE_QUESTIONS = [
 STATUS_ICON = {"success": "✅", "failed": "❌"}
 TIER_LABEL = {"primary": "Primary API", "secondary": "Secondary API", "llm_fallback": "LLM last resort"}
 logger = logging.getLogger(__name__)
-
-
-def _has_demo_access() -> bool:
-    expected = os.getenv("APP_ACCESS_CODE", "")
-    if not expected:
-        if os.getenv("APP_REQUIRE_ACCESS_CODE") == "true":
-            st.error("This demo is still being configured.")
-            return False
-        return True
-    if st.session_state.get("demo_unlocked"):
-        return True
-
-    with st.form("demo_access", clear_on_submit=True):
-        code = st.text_input("Demo access code", type="password")
-        submitted = st.form_submit_button("Open demo")
-    if submitted:
-        if hmac.compare_digest(code.encode(), expected.encode()):
-            st.session_state["demo_unlocked"] = True
-            st.rerun()
-        st.error("That access code is incorrect.")
-    return False
 
 
 def _get_agent() -> AirportIntelligenceAgent:
@@ -119,8 +96,6 @@ def _render_trace(tool_calls: list[ToolCallRecord]) -> None:
 
 def main() -> None:
     st.title("✈️ Airport Investment Intelligence Agent")
-    if not _has_demo_access():
-        return
     st.caption(
         "Ask about terminal-expansion candidates, congestion, long-haul share, or unmet demand. "
         "All numbers come from deterministic scoring tools fed by real live public data - never "
